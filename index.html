@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ML Practical 1: Titanic Feature Engineering Workbench &amp; Colab Guide</title>
+  <meta name="description" content="Step-by-step Google Colab guide and live interactive dataset transformation workbench for Machine Learning Practical 1 using the Titanic dataset.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,500;6..72,600;6..72,700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#overview">
+        <span class="brand-mark" aria-hidden="true">P1</span>
+        <span class="brand-text">
+          <span class="brand-title">ML Practical 1</span>
+          <span class="brand-sub">Titanic Feature Engineering</span>
+        </span>
+      </a>
+
+      <nav class="primary-nav" aria-label="Primary navigation">
+        <a href="#overview">Overview</a>
+        <a href="#lab-workbench">Live Workbench</a>
+        <a href="#step-guide">Colab Guide (26 Steps)</a>
+        <a href="#viva-prep">Viva Review</a>
+      </nav>
+
+      <div class="header-actions">
+        <div class="progress-pill" aria-live="polite" title="Colab steps checked off">
+          <span id="header-progress-text">0 / 26 steps</span>
+        </div>
+
+        <button type="button" id="theme-toggle" class="icon-btn" aria-label="Switch to dark theme" aria-pressed="false">
+          <svg class="icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <svg class="icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+          <span class="btn-label" id="theme-label">Dark</span>
+        </button>
+
+        <button type="button" id="mobile-menu-btn" class="mobile-menu-btn" aria-expanded="false" aria-controls="mobile-drawer">
+          <span>Menu</span>
+        </button>
+      </div>
+    </div>
+
+    <div id="mobile-drawer" class="mobile-drawer" hidden>
+      <nav aria-label="Mobile navigation">
+        <a href="#overview" class="drawer-link">Overview</a>
+        <a href="#lab-workbench" class="drawer-link">Live Workbench</a>
+        <a href="#step-guide" class="drawer-link">Colab Guide (26 Steps)</a>
+        <a href="#viva-prep" class="drawer-link">Viva Review</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main-content">
+    <!-- SECTION 1: ASYMMETRIC LAB BRIEFING HERO -->
+    <section id="overview" class="hero-section">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <p class="course-tag">Machine Learning Lab Manual &middot; Google Colab Notebook</p>
+          <h1>Preparing a Clean, Model-Ready Titanic Dataset</h1>
+          <p class="hero-lead">
+            Follow the 26-step Colab workflow from raw CSV upload to a verified Scikit-learn
+            <code>ColumnTransformer</code> pipeline. Inspect every row and column in real time as
+            imputation, one-hot encoding, and standard scaling reshape the dataset.
+          </p>
+
+          <div class="hero-cta-row">
+            <a href="#lab-workbench" class="btn btn-primary">Explore Live Dataset Pipeline</a>
+            <a href="#step-guide" class="btn btn-secondary">Start Step 1 in Colab</a>
+            <button type="button" id="download-raw-subset-btn" class="btn btn-ghost">Download 30-Row CSV</button>
+          </div>
+
+          <dl class="source-facts" aria-label="Attached dataset facts">
+            <div class="fact-item">
+              <dt>Attached CSV</dt>
+              <dd>891 rows, 12 columns</dd>
+            </div>
+            <div class="fact-item">
+              <dt>Notebook Target</dt>
+              <dd><code>ML_Practical_1_Feature_Engineering.ipynb</code></dd>
+            </div>
+            <div class="fact-item">
+              <dt>Core Outcome</dt>
+              <dd><code>IMPUTATION &rarr; ENCODING &rarr; SCALING</code></dd>
+            </div>
+          </dl>
+        </div>
+
+        <aside class="hero-pipeline-card" aria-label="Live pipeline transformation summary">
+          <div class="pipeline-card-head">
+            <h2 class="card-kicker">Pipeline Effect on Current Subset</h2>
+            <span class="subset-tag" id="hero-subset-name">15 passengers</span>
+          </div>
+
+          <ol class="outcome-chain">
+            <li class="outcome-node">
+              <div class="node-head">
+                <span class="node-num">01</span>
+                <span class="node-name">Split &amp; Impute</span>
+                <span class="node-metric" id="hero-missing-metric">6 NaNs &rarr; 0 NaNs</span>
+              </div>
+              <p class="node-desc">Stratified 80/20 split first, then train median for <code>age</code> and train mode for <code>embarked</code>.</p>
+            </li>
+            <li class="outcome-node">
+              <div class="node-head">
+                <span class="node-num">02</span>
+                <span class="node-name">One-Hot Encode</span>
+                <span class="node-metric" id="hero-encode-metric">3 cat &rarr; 8 binary cols</span>
+              </div>
+              <p class="node-desc">Expands <code>pclass</code>, <code>sex</code>, and <code>embarked</code> into 0/1 indicator columns.</p>
+            </li>
+            <li class="outcome-node">
+              <div class="node-head">
+                <span class="node-num">03</span>
+                <span class="node-name">Standard Scale</span>
+                <span class="node-metric" id="hero-scale-metric">mean 0, std 1</span>
+              </div>
+              <p class="node-desc">Normalizes <code>age</code>, <code>sibSp</code>, <code>parch</code>, and <code>fare</code> using training <code>&mu;</code> and <code>&sigma;</code>.</p>
+            </li>
+          </ol>
+
+          <div class="schema-alert" role="note">
+            <strong>CSV vs. PDF column note:</strong> The attached Titanic CSV uses <code>passengerId</code> and <code>sibSp</code> (camelCase) plus <code>name</code>, <code>ticket</code>, and <code>cabin</code>. Both the workbench and Step 10 code handle this automatically.
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- SECTION 2: INTERACTIVE DATASET TRANSFORMATION WORKBENCH -->
+    <section id="lab-workbench" class="workbench-section">
+      <div class="container">
+        <div class="section-header-split">
+          <div>
+            <h2>Interactive Dataset Transformation Workbench</h2>
+            <p class="section-subtitle">
+              Step through the exact Scikit-learn operations on real passenger rows from the attached CSV to see how shape, missing values, categories, and numerical scales change at each stage.
+            </p>
+          </div>
+          <div class="workbench-export-wrap">
+            <button type="button" id="download-cleaned-btn" class="btn btn-secondary">
+              Download <code>Titanic_Cleaned_Dataset.csv</code>
+            </button>
+          </div>
+        </div>
+
+        <!-- Controls Bar -->
+        <div class="workbench-controls" role="region" aria-label="Dataset and pipeline controls">
+          <div class="control-group">
+            <label for="subset-select" class="control-label">Subset from Attached CSV</label>
+            <select id="subset-select" class="control-select">
+              <option value="curated15">Curated 15-Passenger Subset (12 Train / 3 Test)</option>
+              <option value="colab30">30-Passenger Subset (24 Train / 6 Test)</option>
+              <option value="first15">First 15 Rows: IDs 1 to 15 (12 Train / 3 Test)</option>
+            </select>
+          </div>
+
+          <div class="control-group">
+            <label for="split-filter" class="control-label">Row Filter</label>
+            <select id="split-filter" class="control-select">
+              <option value="all">All rows in subset</option>
+              <option value="train">Training set (X_train)</option>
+              <option value="test">Testing set (X_test)</option>
+              <option value="missing">Rows with missing / imputed cells</option>
+            </select>
+          </div>
+
+          <div class="control-group">
+            <label for="row-search" class="control-label">Find Passenger (Name or ID)</label>
+            <input type="search" id="row-search" class="control-input" placeholder="e.g. Moran, 62, Fortune">
+          </div>
+
+          <div class="control-group control-toggle-group">
+            <span class="control-label">Leakage Prevention Mode</span>
+            <button type="button" id="leakage-toggle" class="toggle-btn" aria-pressed="false">
+              <span class="toggle-dot" aria-hidden="true"></span>
+              <span id="leakage-toggle-label">Correct: Fit on X_train only</span>
+            </button>
+          </div>
+        </div>
+
+        <p class="subset-caption" id="subset-description"></p>
+
+        <!-- Stage Stepper -->
+        <div class="stage-stepper-wrap">
+          <div class="stage-stepper" role="tablist" aria-label="Pipeline transformation stages">
+            <!-- Populated by app.js -->
+          </div>
+          <div class="stage-nav-arrows">
+            <button type="button" id="prev-stage-btn" class="btn btn-ghost btn-sm">Previous Stage</button>
+            <button type="button" id="next-stage-btn" class="btn btn-primary btn-sm">Next Stage</button>
+          </div>
+        </div>
+
+        <!-- Stage Explanation & Live Metrics -->
+        <div class="stage-summary-band" id="stage-summary-band">
+          <div class="stage-summary-text">
+            <div class="stage-meta-row">
+              <span class="stage-ref-tag" id="stage-steps-ref">Steps 5 to 9</span>
+              <span class="leakage-warning-tag" id="leakage-badge" hidden>Data Leakage Simulation Active: test rows included in fit()</span>
+            </div>
+            <h3 id="stage-title">Raw CSV Dataset (df)</h3>
+            <p id="stage-description"></p>
+          </div>
+
+          <dl class="live-stats-grid" aria-label="Live dataset metrics for current stage">
+            <div class="live-stat">
+              <dt>Shape</dt>
+              <dd id="stat-shape" class="mono-num"></dd>
+            </div>
+            <div class="live-stat">
+              <dt>Missing (NaN)</dt>
+              <dd id="stat-missing" class="mono-num"></dd>
+            </div>
+            <div class="live-stat">
+              <dt>Train Age Median</dt>
+              <dd id="stat-age-median" class="mono-num"></dd>
+            </div>
+            <div class="live-stat">
+              <dt>Train Embarked Mode</dt>
+              <dd id="stat-embarked-mode" class="mono-num"></dd>
+            </div>
+          </dl>
+        </div>
+
+        <!-- Main Workbench Split: Data Table + Side Visualization / Row Inspector -->
+        <div class="workbench-main-grid">
+          <div class="table-panel">
+            <div class="table-panel-header">
+              <div class="legend-list" aria-label="Cell highlight legend">
+                <span class="legend-item"><span class="swatch swatch-nan"></span>Missing (NaN)</span>
+                <span class="legend-item"><span class="swatch swatch-imputed"></span>Imputed</span>
+                <span class="legend-item"><span class="swatch swatch-encoded"></span>One-Hot Encoded</span>
+                <span class="legend-item"><span class="swatch swatch-scaled"></span>Scaled (Z-Score)</span>
+              </div>
+              <span class="row-count-label" id="visible-row-count">Showing 15 rows</span>
+            </div>
+
+            <!-- Loading / Error / Empty states (R-27) -->
+            <div id="table-state-banner" class="state-banner" role="status" hidden></div>
+
+            <div class="table-scroll-container" tabindex="0" aria-label="Interactive dataset transformation table">
+              <table class="data-table" id="dataset-table">
+                <thead id="dataset-thead"></thead>
+                <tbody id="dataset-tbody"></tbody>
+              </table>
+            </div>
+
+            <div id="table-empty-state" class="empty-state" hidden>
+              <p class="empty-title" id="empty-state-title">No matching rows in this view</p>
+              <p class="empty-desc" id="empty-state-desc">Try clearing the search query or switching the row filter back to all rows.</p>
+              <button type="button" id="reset-filters-btn" class="btn btn-secondary btn-sm">Reset Filters</button>
+            </div>
+          </div>
+
+          <aside class="inspector-panel" aria-label="Visual scale comparison and passenger inspector">
+            <!-- Live SVG Distribution / Scale Effect Chart -->
+            <div class="viz-card">
+              <h4 class="viz-title" id="viz-chart-title">Age vs. Fare Magnitude Before Scaling</h4>
+              <p class="viz-caption" id="viz-chart-caption">
+                Notice how raw Fare spans 7.23 to 263.00 while Age spans 2 to 62. StandardScaler aligns both around mean 0.
+              </p>
+              <div id="scale-chart-container" class="chart-box"></div>
+            </div>
+
+            <!-- Clicked Passenger Row / Cell Formula Breakdown -->
+            <div class="inspector-card" id="row-inspector">
+              <h4 class="viz-title">Passenger Transformation Trace</h4>
+              <p class="inspector-hint" id="inspector-empty">
+                Select any row in the table to trace its exact values from raw CSV through imputation, encoding, and Z-score math.
+              </p>
+              <div id="inspector-detail" hidden></div>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 3: STEP-BY-STEP GOOGLE COLAB GUIDE -->
+    <section id="step-guide" class="guide-section">
+      <div class="container guide-layout">
+        <aside class="guide-sidebar" aria-label="Practical parts and phase progress">
+          <div class="sidebar-sticky">
+            <h2>Colab Guide</h2>
+            <p class="sidebar-note">Check off each cell as you run it in Google Colab. Progress saves locally in your browser.</p>
+
+            <div class="progress-meter-box">
+              <div class="progress-meter-top">
+                <span>Completion</span>
+                <span id="sidebar-progress-count" class="mono-num">0 / 26</span>
+              </div>
+              <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="26" aria-valuenow="0" id="guide-progressbar">
+                <div class="progress-fill" id="guide-progress-fill"></div>
+              </div>
+              <button type="button" id="reset-progress-btn" class="btn-text-link">Reset checklist</button>
+            </div>
+
+            <div class="part-filter-list" role="group" aria-label="Filter guide by part">
+              <button type="button" class="part-nav-btn is-active" data-part="all">All Parts (1 to 26)</button>
+              <button type="button" class="part-nav-btn" data-part="part-a">Part A: Colab Setup (1 to 3)</button>
+              <button type="button" class="part-nav-btn" data-part="part-b">Part B: Explore Data (4 to 9)</button>
+              <button type="button" class="part-nav-btn" data-part="part-c">Part C: X/y &amp; Split (10 to 12)</button>
+              <button type="button" class="part-nav-btn" data-part="part-d">Part D: Imputation (13 to 14)</button>
+              <button type="button" class="part-nav-btn" data-part="part-e">Part E: Encoding (15)</button>
+              <button type="button" class="part-nav-btn" data-part="part-f">Part F: Scaling (16)</button>
+              <button type="button" class="part-nav-btn" data-part="part-g">Part G: Pipeline (17 to 21)</button>
+              <button type="button" class="part-nav-btn" data-part="part-h">Part H: Verify &amp; Save (22 to 26)</button>
+            </div>
+
+            <details class="library-drawer">
+              <summary>Scikit-learn &amp; Python Libraries (Step 4)</summary>
+              <ul class="lib-mini-list" id="library-ref-list">
+                <!-- Populated by app.js -->
+              </ul>
+            </details>
+          </div>
+        </aside>
+
+        <div class="guide-stream" id="guide-steps-container">
+          <!-- Populated by app.js from PRACTICAL_PARTS -->
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 4: VIVA QUESTIONS & 3-PHASE TAKEAWAY -->
+    <section id="viva-prep" class="viva-section">
+      <div class="container">
+        <div class="viva-header">
+          <div>
+            <h2>Viva &amp; Concept Check</h2>
+            <p class="section-subtitle">
+              All 11 questions from the Practical 1 sheet. Test your answer first, then reveal the expected response.
+            </p>
+          </div>
+          <button type="button" id="toggle-all-answers-btn" class="btn btn-secondary">Reveal All Answers</button>
+        </div>
+
+        <div class="viva-grid" id="viva-list">
+          <!-- Populated by app.js -->
+        </div>
+
+        <div class="three-phase-summary" aria-label="Three phases of the practical">
+          <div class="phase-block">
+            <span class="phase-tag">Phase 1</span>
+            <h3>Understanding the Data</h3>
+            <p>Load the CSV, inspect <code>head()</code> and <code>shape</code>, check <code>info()</code> data types, and count missing values with <code>isnull().sum()</code>.</p>
+          </div>
+          <div class="phase-block">
+            <span class="phase-tag">Phase 2</span>
+            <h3>Learning Preprocessing</h3>
+            <p>Split into train and test first, impute missing values (median &amp; mode), one-hot encode categories, and scale numeric ranges.</p>
+          </div>
+          <div class="phase-block">
+            <span class="phase-tag">Phase 3</span>
+            <h3>Complete Implementation</h3>
+            <p>Combine pipelines via <code>ColumnTransformer</code>, <code>fit_transform</code> training data, <code>transform</code> test data, verify 0 NaNs, and export CSV.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-info">
+        <p class="footer-title">Machine Learning Practical 1: Feature Engineering Guide</p>
+        <p class="footer-meta">
+          Notebook: <code>ML_Practical_1_Feature_Engineering.ipynb</code> &middot; Output: <code>Titanic_Cleaned_Dataset.csv</code>
+        </p>
+      </div>
+      <div class="footer-links">
+        <a href="#overview">Top</a>
+        <a href="#lab-workbench">Workbench</a>
+        <a href="#step-guide">26 Steps</a>
+        <a href="#viva-prep">Viva Review</a>
+      </div>
+    </div>
+  </footer>
+
+  <script defer src="data.js"></script>
+  <script defer src="app.js"></script>
+</body>
+</html>
