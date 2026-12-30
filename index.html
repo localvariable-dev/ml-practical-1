@@ -35,15 +35,12 @@
           <span id="header-progress-text">0 / 26 steps</span>
         </div>
 
-        <button type="button" id="theme-toggle" class="icon-btn" aria-label="Switch to dark theme" aria-pressed="false">
-          <svg class="icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <circle cx="12" cy="12" r="4"></circle>
-            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+        <button type="button" id="settings-btn" class="icon-btn" aria-haspopup="dialog" aria-controls="settings-dialog">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
           </svg>
-          <svg class="icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
-          </svg>
-          <span class="btn-label" id="theme-label">Dark</span>
+          <span class="btn-label">Settings</span>
         </button>
 
         <button type="button" id="mobile-menu-btn" class="mobile-menu-btn" aria-expanded="false" aria-controls="mobile-drawer">
@@ -58,6 +55,7 @@
         <a href="#lab-workbench" class="drawer-link">Live Workbench</a>
         <a href="#step-guide" class="drawer-link">Colab Guide (26 Steps)</a>
         <a href="#viva-prep" class="drawer-link">Viva Review</a>
+        <button type="button" id="mobile-settings-btn" class="drawer-link drawer-action-btn">Settings (Theme &amp; Sarvam API)</button>
       </nav>
     </div>
   </header>
@@ -270,6 +268,59 @@
               </div>
             </div>
 
+            <!-- Expanded Data Cleaning Operations -->
+            <div class="cleaning-ops-section" role="group" aria-label="Additional dataset cleaning options">
+              <div class="role-table-header">
+                <h4>Data Cleaning Operations</h4>
+                <span class="cleaning-ops-hint">Applied live in preview and included in generated Colab code</span>
+              </div>
+
+              <div class="cleaning-ops-grid">
+                <label for="opt-drop-duplicates" class="inline-check-label">
+                  <input type="checkbox" id="opt-drop-duplicates">
+                  <span>Remove duplicate rows</span>
+                </label>
+
+                <label for="opt-trim-whitespace" class="inline-check-label">
+                  <input type="checkbox" id="opt-trim-whitespace" checked>
+                  <span>Trim text whitespace</span>
+                </label>
+
+                <label for="opt-lowercase-cats" class="inline-check-label">
+                  <input type="checkbox" id="opt-lowercase-cats">
+                  <span>Lowercase categories</span>
+                </label>
+
+                <label for="opt-drop-missing-target" class="inline-check-label">
+                  <input type="checkbox" id="opt-drop-missing-target" checked>
+                  <span>Drop rows missing target (y)</span>
+                </label>
+
+                <div class="control-group">
+                  <label for="opt-drop-high-missing" class="control-label">High-Missing Columns</label>
+                  <select id="opt-drop-high-missing" class="control-select">
+                    <option value="0">Keep all feature columns</option>
+                    <option value="0.5">Drop columns &gt; 50% missing</option>
+                    <option value="0.7">Drop columns &gt; 70% missing</option>
+                  </select>
+                </div>
+
+                <div class="control-group">
+                  <label for="opt-outliers" class="control-label">Numeric Outlier Handling (IQR)</label>
+                  <select id="opt-outliers" class="control-select">
+                    <option value="none">Keep numeric values as-is</option>
+                    <option value="iqr_clip">Clip values to 1.5x IQR bounds</option>
+                    <option value="drop_iqr">Remove IQR outlier rows (train)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="cleaning-notes-field">
+                <label for="custom-cleaning-notes" class="control-label">Custom Cleaning Instructions for Sarvam AI (optional)</label>
+                <textarea id="custom-cleaning-notes" class="control-textarea" rows="2" placeholder="e.g. Parse currency symbols in salary, convert signup_date to year/month, clip negative ages to 0"></textarea>
+              </div>
+            </div>
+
             <div class="role-table-header">
               <h4>Column Role Assignment</h4>
               <button type="button" id="auto-detect-roles-btn" class="btn-text-link">Auto-detect roles</button>
@@ -409,10 +460,17 @@
                   <option value="path">Direct /content/ File Path</option>
                 </select>
               </div>
-              <button type="button" id="copy-generated-code-btn" class="btn btn-primary btn-sm">Copy Python Code</button>
+              <button type="button" id="sarvam-generate-btn" class="btn btn-primary btn-sm">Generate with Sarvam AI</button>
+              <button type="button" id="standard-generate-btn" class="btn btn-ghost btn-sm" hidden>Use Standard Pipeline</button>
+              <button type="button" id="copy-generated-code-btn" class="btn btn-secondary btn-sm">Copy Python Code</button>
               <button type="button" id="download-generated-py-btn" class="btn btn-secondary btn-sm">Download .py</button>
               <button type="button" id="download-generated-ipynb-btn" class="btn btn-secondary btn-sm">Download .ipynb</button>
             </div>
+          </div>
+
+          <div id="colab-gen-status" class="colab-status-bar" role="status" hidden>
+            <span id="colab-gen-status-text"></span>
+            <button type="button" id="open-settings-from-colab-btn" class="btn-text-link" hidden>Open Settings to add Sarvam API key</button>
           </div>
 
           <div class="code-block-wrap colab-code-wrap">
@@ -526,6 +584,74 @@
       </div>
     </div>
   </footer>
+
+  <dialog id="settings-dialog" class="settings-dialog" aria-labelledby="settings-title">
+    <div class="settings-modal-inner">
+      <div class="settings-modal-header">
+        <h2 id="settings-title">Settings</h2>
+        <button type="button" id="close-settings-btn" class="btn btn-ghost btn-sm" aria-label="Close settings">Close</button>
+      </div>
+
+      <form id="settings-form" class="settings-form" novalidate>
+        <section class="settings-section" aria-labelledby="settings-appearance-heading">
+          <h3 id="settings-appearance-heading">Appearance</h3>
+          <p class="settings-desc">Choose the color theme for the lab guide and workbench.</p>
+          <div class="theme-segmented" role="group" aria-label="Color theme">
+            <button type="button" id="theme-light-btn" class="theme-option-btn" aria-pressed="true">Light Mode</button>
+            <button type="button" id="theme-dark-btn" class="theme-option-btn" aria-pressed="false">Dark Mode</button>
+          </div>
+        </section>
+
+        <section class="settings-section" aria-labelledby="settings-sarvam-heading">
+          <h3 id="settings-sarvam-heading">Sarvam AI Code Generator</h3>
+          <p class="settings-desc">
+            Add your Sarvam AI API key to generate custom dataset-cleaning Python code directly for Google Colab. Your key is stored only in this browser and starts blank by default.
+          </p>
+
+          <div class="control-group">
+            <label for="sarvam-api-key-input" class="control-label">Sarvam API Key</label>
+            <div class="key-input-row">
+              <input type="password" id="sarvam-api-key-input" class="control-input" value="" placeholder="Paste your Sarvam API key" autocomplete="off" spellcheck="false">
+              <button type="button" id="toggle-sarvam-key-btn" class="btn btn-secondary btn-sm" aria-pressed="false">Show</button>
+            </div>
+          </div>
+
+          <div class="settings-two-col">
+            <div class="control-group">
+              <label for="sarvam-model-select" class="control-label">Sarvam Model</label>
+              <select id="sarvam-model-select" class="control-select">
+                <option value="sarvam-105b">sarvam-105b (Recommended)</option>
+                <option value="sarvam-105b-conversations">sarvam-105b-conversations</option>
+                <option value="custom">Custom model ID</option>
+              </select>
+            </div>
+
+            <div class="control-group">
+              <label for="sarvam-endpoint-select" class="control-label">API Endpoint</label>
+              <select id="sarvam-endpoint-select" class="control-select">
+                <option value="v2">v2 (/v2/chat/completions)</option>
+                <option value="v1">v1 (/v1/chat/completions)</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="sarvam-custom-model-wrap" class="control-group" hidden>
+            <label for="sarvam-custom-model-input" class="control-label">Custom Sarvam Model ID</label>
+            <input type="text" id="sarvam-custom-model-input" class="control-input" placeholder="e.g. sarvam-105b" autocomplete="off">
+          </div>
+
+          <p id="settings-key-status" class="settings-key-status" role="status">
+            No Sarvam API key saved (standard deterministic generator active).
+          </p>
+
+          <div class="settings-footer-actions">
+            <button type="button" id="clear-sarvam-key-btn" class="btn btn-ghost btn-sm">Clear API Key</button>
+            <button type="submit" id="save-settings-btn" class="btn btn-primary btn-sm">Save Settings</button>
+          </div>
+        </section>
+      </form>
+    </div>
+  </dialog>
 
   <script defer src="data.js"></script>
   <script defer src="app.js"></script>

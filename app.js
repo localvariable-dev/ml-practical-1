@@ -3,6 +3,9 @@
 
   const STORAGE_THEME_KEY = "ml_p1_theme";
   const STORAGE_PROGRESS_KEY = "ml_p1_completed_steps";
+  const STORAGE_SARVAM_KEY = "ml_p1_sarvam_key";
+  const STORAGE_SARVAM_MODEL = "ml_p1_sarvam_model";
+  const STORAGE_SARVAM_ENDPOINT = "ml_p1_sarvam_endpoint";
   const MAX_PREVIEW_ROWS = 5000;
   const MAX_FILE_BYTES_WARN = 10 * 1024 * 1024;
   const PAGE_SIZE = 25;
@@ -26,7 +29,22 @@
       encoder: "onehot",
       testSize: 0.2,
       includeTarget: false,
-      colabLoadMode: "upload"
+      colabLoadMode: "upload",
+      dropDuplicates: false,
+      trimWhitespace: true,
+      lowercaseCats: false,
+      dropHighMissing: 0,
+      dropMissingTarget: true,
+      outliers: "none",
+      customCleaningNotes: ""
+    },
+    sarvam: {
+      apiKey: "",
+      model: "sarvam-105b",
+      endpoint: "v2",
+      isGenerating: false,
+      aiScript: null,
+      aiModelUsed: null
     },
     stageIndex: 0,
     splitFilter: "all",
@@ -424,8 +442,8 @@
 
   /* -------------------- Core Generalized Pipeline Engine -------------------- */
   function computePipeline(datasetCtx, roles, options, leakageMode) {
-    const numericCols = [];
-    const categoricalCols = [];
+    let numericCols = [];
+    let categoricalCols = [];
     let targetCol = null;
     const droppedCols = [];
 
@@ -437,28 +455,96 @@
       else droppedCols.push(col);
     }
 
+    const warnings = [];
+    const cleaningStats = {
+      autoDroppedHighMissing: [],
+      removedDuplicates: 0,
+      droppedMissingTarget: 0,
+      clippedOutliers: 0,
+      droppedOutlierRows: 0
+    };
+
+    // 1. Drop high-missing feature columns if threshold > 0
+    if (options.dropHighMissing > 0 && datasetCtx.rows.length > 0) {
+      const keepNum = [];
+      const keepCat = [];
+      for (const col of numericCols) {
+        const miss = datasetCtx.rows.filter((r) => r[col] === null || r[col] === undefined || r[col] === "").length;
+        if (miss / datasetCtx.rows.length > options.dropHighMissing) {
+          droppedCols.push(col);
+          cleaningStats.autoDroppedHighMissing.push(col);
+        } else {
+          keepNum.push(col);
+        }
+      }
+      for (const col of categoricalCols) {
+        const miss = datasetCtx.rows.filter((r) => r[col] === null || r[col] === undefined || r[col] === "").length;
+        if (miss / datasetCtx.rows.length > options.dropHighMissing) {
+          droppedCols.push(col);
+          cleaningStats.autoDroppedHighMissing.push(col);
+        } else {
+          keepCat.push(col);
+        }
+      }
+      numericCols = keepNum;
+      categoricalCols = keepCat;
+      if (cleaningStats.autoDroppedHighMissing.length > 0) {
+        warnings.push(
+          `Auto-dropped column(s) exceeding ${Math.round(options.dropHighMissing * 100)}% missing: ${cleaningStats.autoDroppedHighMissing.join(", ")}.`
+        );
+      }
+    }
+
     const featureCols = [...numericCols, ...categoricalCols];
 
-    // Normalize numeric columns safely to numbers (null if invalid/missing)
-    const normalizedRows = datasetCtx.rows.map((r) => {
+    // 2. Normalize values (trim whitespace, lowercase categoricals, numeric parse)
+    let workingRows = datasetCtx.rows.map((r) => {
       const clean = { _rowIdx: r._rowIdx };
       for (const col of datasetCtx.headers) {
+        let val = r[col];
+        if (typeof val === "string" && options.trimWhitespace) {
+          val = val.trim();
+        }
         if (numericCols.includes(col)) {
-          clean[col] = parseNumericValue(r[col]);
+          clean[col] = parseNumericValue(val);
+        } else if (categoricalCols.includes(col) && typeof val === "string" && options.lowercaseCats) {
+          clean[col] = val === "" ? null : val.toLowerCase();
         } else {
-          clean[col] = r[col];
+          clean[col] = val === "" ? null : val;
         }
       }
       return clean;
     });
 
-    // Train / Test Split
+    // 3. Drop rows missing target (y)
+    if (options.dropMissingTarget && targetCol) {
+      const before = workingRows.length;
+      workingRows = workingRows.filter((r) => r[targetCol] !== null && r[targetCol] !== undefined && r[targetCol] !== "");
+      cleaningStats.droppedMissingTarget = before - workingRows.length;
+    }
+
+    // 4. Drop duplicate rows
+    if (options.dropDuplicates) {
+      const seenKeys = new Set();
+      const deduped = [];
+      for (const r of workingRows) {
+        const key = JSON.stringify(datasetCtx.headers.map((h) => r[h]));
+        if (!seenKeys.has(key)) {
+          seenKeys.add(key);
+          deduped.push(r);
+        }
+      }
+      cleaningStats.removedDuplicates = workingRows.length - deduped.length;
+      workingRows = deduped;
+    }
+
+    // 5. Train / Test Split
     const rng = createRng(42);
-    const stratInfo = checkStratifyEligibility(normalizedRows, targetCol, options.testSize);
+    const stratInfo = checkStratifyEligibility(workingRows, targetCol, options.testSize);
     let testIdxSet = new Set();
 
-    if (options.testSize > 0 && normalizedRows.length >= 2) {
-      const totalTest = Math.max(1, Math.round(normalizedRows.length * options.testSize));
+    if (options.testSize > 0 && workingRows.length >= 2) {
+      const totalTest = Math.max(1, Math.round(workingRows.length * options.testSize));
       if (stratInfo.canStratify) {
         let allocated = 0;
         const groupEntries = Array.from(stratInfo.groups.entries());
@@ -468,22 +554,76 @@
           if (idx === groupEntries.length - 1) {
             count = Math.max(0, totalTest - allocated);
           } else {
-            count = Math.max(1, Math.round((members.length / normalizedRows.length) * totalTest));
+            count = Math.max(1, Math.round((members.length / workingRows.length) * totalTest));
             count = Math.min(count, members.length - 1, totalTest - allocated);
           }
           allocated += count;
           shuffled.slice(0, count).forEach((m) => testIdxSet.add(m._rowIdx));
         });
       } else {
-        const shuffled = shuffleWithRng(normalizedRows, rng);
+        const shuffled = shuffleWithRng(workingRows, rng);
         shuffled.slice(0, totalTest).forEach((m) => testIdxSet.add(m._rowIdx));
       }
     }
 
-    const rowsWithSplit = normalizedRows.map((r) => ({
+    let rowsWithSplit = workingRows.map((r) => ({
       ...r,
       split: testIdxSet.has(r._rowIdx) ? "test" : "train"
     }));
+
+    // 6. IQR Outlier Handling (bounds learned from fitRows)
+    if (options.outliers && options.outliers !== "none" && numericCols.length > 0) {
+      const initialTrain = rowsWithSplit.filter((r) => r.split === "train");
+      const outlierFitRows = leakageMode || initialTrain.length === 0 ? rowsWithSplit : initialTrain;
+      const bounds = {};
+      for (const col of numericCols) {
+        const vals = outlierFitRows.map((r) => r[col]).filter((v) => v !== null && !Number.isNaN(v)).sort((a, b) => a - b);
+        if (vals.length >= 4) {
+          const q1 = computeQuantile(vals, 0.25);
+          const q3 = computeQuantile(vals, 0.75);
+          const iqr = q3 - q1;
+          bounds[col] = { low: q1 - 1.5 * iqr, high: q3 + 1.5 * iqr };
+        }
+      }
+
+      if (options.outliers === "iqr_clip") {
+        rowsWithSplit = rowsWithSplit.map((r) => {
+          const copy = { ...r };
+          for (const col of numericCols) {
+            const b = bounds[col];
+            if (b && copy[col] !== null && !Number.isNaN(copy[col])) {
+              if (copy[col] < b.low) {
+                copy[col] = Number(b.low.toFixed(4));
+                cleaningStats.clippedOutliers++;
+              } else if (copy[col] > b.high) {
+                copy[col] = Number(b.high.toFixed(4));
+                cleaningStats.clippedOutliers++;
+              }
+            }
+          }
+          return copy;
+        });
+      } else if (options.outliers === "drop_iqr") {
+        const filtered = [];
+        for (const r of rowsWithSplit) {
+          if (r.split === "test" && !leakageMode) {
+            filtered.push(r);
+            continue;
+          }
+          const isOutlier = numericCols.some((col) => {
+            const b = bounds[col];
+            return b && r[col] !== null && !Number.isNaN(r[col]) && (r[col] < b.low || r[col] > b.high);
+          });
+          if (isOutlier) cleaningStats.droppedOutlierRows++;
+          else filtered.push(r);
+        }
+        if (filtered.some((r) => r.split === "train") || filtered.length > 0) {
+          rowsWithSplit = filtered;
+        } else {
+          warnings.push("IQR outlier removal would drop all training rows; keeping rows intact.");
+        }
+      }
+    }
 
     const trainRows = rowsWithSplit.filter((r) => r.split === "train");
     const testRows = rowsWithSplit.filter((r) => r.split === "test");
@@ -491,7 +631,6 @@
 
     // Fit Imputers
     const numImputeValues = {};
-    const warnings = [];
     for (const col of numericCols) {
       const colVals = fitRows.map((r) => r[col]);
       const validCount = colVals.filter((v) => v !== null && !Number.isNaN(v)).length;
@@ -651,7 +790,8 @@
       scalerStats,
       rawMissingCount,
       featureMissingCount,
-      warnings
+      warnings,
+      cleaningStats
     };
   }
 
@@ -711,21 +851,53 @@
             "df.head()"
           ].join("\n");
 
-    const cell3 = [
+    const cell3Lines = [
       "# Step 3: Explore dimensions, data types, and missing values",
       'print("Shape:", df.shape)',
       "df.info()",
       'print("\\nMissing values per column:")',
       "print(df.isnull().sum())"
-    ].join("\n");
+    ];
+    const cleaningStepsCode = [];
+    if (options.dropDuplicates) {
+      cleaningStepsCode.push("df = df.drop_duplicates().reset_index(drop=True)");
+    }
+    if (options.trimWhitespace) {
+      cleaningStepsCode.push(
+        "for _col in df.select_dtypes(include='object').columns:",
+        "    df[_col] = df[_col].apply(lambda v: v.strip() if isinstance(v, str) else v)"
+      );
+    }
+    if (options.dropMissingTarget && targetCol) {
+      cleaningStepsCode.push(`df = df.dropna(subset=[${pyStr(targetCol)}]).reset_index(drop=True)`);
+    }
+    if (cleaningStepsCode.length > 0) {
+      cell3Lines.push("", "# Apply selected dataset cleaning operations", ...cleaningStepsCode);
+    }
+    const cell3 = cell3Lines.join("\n");
 
     const featureLines = [
       "# Step 4: Define feature groups and separate X and y",
       `numeric_features = ${pyList(numericCols)}`,
-      `categorical_features = ${pyList(categoricalCols)}`,
-      "",
-      "X = df[numeric_features + categorical_features].copy()"
+      `categorical_features = ${pyList(categoricalCols)}`
     ];
+    if (options.dropHighMissing > 0) {
+      featureLines.push(
+        "",
+        `# Drop feature columns with > ${Math.round(options.dropHighMissing * 100)}% missing values`,
+        `numeric_features = [c for c in numeric_features if df[c].isnull().mean() <= ${options.dropHighMissing}]`,
+        `categorical_features = [c for c in categorical_features if df[c].isnull().mean() <= ${options.dropHighMissing}]`
+      );
+    }
+    if (options.lowercaseCats && hasCat) {
+      featureLines.push(
+        "",
+        "# Normalize categorical text casing",
+        "for _col in categorical_features:",
+        "    df[_col] = df[_col].apply(lambda v: v.lower() if isinstance(v, str) else v)"
+      );
+    }
+    featureLines.push("", "X = df[numeric_features + categorical_features].copy()");
     if (targetCol) {
       featureLines.push(`y = df[${pyStr(targetCol)}].copy()`);
     } else {
@@ -783,6 +955,34 @@
         'print("Training data:", X_train.shape)',
         'print("Testing data:", X_test.shape)'
       ].join("\n");
+    }
+
+    // Step 5b (optional IQR outlier handling learned from X_train only)
+    if (hasNum && options.outliers && options.outliers !== "none") {
+      const outlierLines = [
+        "",
+        "# Handle numeric outliers using IQR bounds learned strictly from X_train",
+        "for _col in numeric_features:",
+        "    _q1 = X_train[_col].quantile(0.25)",
+        "    _q3 = X_train[_col].quantile(0.75)",
+        "    _iqr = _q3 - _q1",
+        "    _low, _high = _q1 - 1.5 * _iqr, _q3 + 1.5 * _iqr"
+      ];
+      if (options.outliers === "iqr_clip") {
+        outlierLines.push("    X_train[_col] = X_train[_col].clip(lower=_low, upper=_high)");
+        if (hasSplit) {
+          outlierLines.push("    X_test[_col] = X_test[_col].clip(lower=_low, upper=_high)");
+        }
+      } else if (options.outliers === "drop_iqr") {
+        outlierLines.push(
+          "    _keep = X_train[_col].isna() | ((X_train[_col] >= _low) & (X_train[_col] <= _high))",
+          "    X_train = X_train[_keep]"
+        );
+        if (targetCol) {
+          outlierLines.push("    y_train = y_train.loc[X_train.index]");
+        }
+      }
+      cell5 = cell5 + "\n" + outlierLines.join("\n");
     }
 
     // Step 6: Transformers
@@ -892,6 +1092,89 @@
       cells: [cell1, cell2, cell3, cell4, cell5, cell6, cell7, cell8],
       fullScript: [cell1, cell2, cell3, cell4, cell5, cell6, cell7, cell8].join("\n\n")
     };
+  }
+
+  function stripCodeFences(text) {
+    const trimmed = String(text || "").trim();
+    const fenceMatch = trimmed.match(/```(?:python|py)?\s*\n([\s\S]*?)```/i);
+    if (fenceMatch && fenceMatch[1]) {
+      return fenceMatch[1].trim();
+    }
+    return trimmed.replace(/^```(?:python|py)?\s*/i, "").replace(/```\s*$/, "").trim();
+  }
+
+  function splitPythonIntoCells(scriptText) {
+    const lines = String(scriptText || "").split("\n");
+    const cells = [];
+    let current = [];
+    for (const line of lines) {
+      if ((/^#\s*(Step\s+\d+|%%)/i.test(line)) && current.length > 0) {
+        const chunk = current.join("\n").trim();
+        if (chunk) cells.push(chunk);
+        current = [line];
+      } else {
+        current.push(line);
+      }
+    }
+    const tail = current.join("\n").trim();
+    if (tail) cells.push(tail);
+    return cells.length > 0 ? cells : [String(scriptText || "")];
+  }
+
+  function buildSarvamPrompt(pipelineResult, options) {
+    const { datasetCtx, numericCols, categoricalCols, targetCol, droppedCols } = pipelineResult;
+    const profiles = computeColumnProfiles(datasetCtx.headers, datasetCtx.rows);
+    const colLines = profiles.map((p) => {
+      const role = numericCols.includes(p.name)
+        ? "numeric"
+        : categoricalCols.includes(p.name)
+        ? "categorical"
+        : p.name === targetCol
+        ? "target"
+        : "drop";
+      return `- ${p.name} (role=${role}, missing=${p.missingCount}/${datasetCtx.rows.length}, unique=${p.uniqueCount}, samples=${JSON.stringify(p.samples)})`;
+    });
+
+    const sepNote = datasetCtx.delimiter && datasetCtx.delimiter !== "," ? `delimiter=${JSON.stringify(datasetCtx.delimiter)}` : "delimiter=','";
+    const loadSpec =
+      options.colabLoadMode === "upload"
+        ? `Use google.colab.files.upload() and read the uploaded CSV with pd.read_csv(csv_filename${datasetCtx.delimiter && datasetCtx.delimiter !== "," ? `, sep=${pyStr(datasetCtx.delimiter)}` : ""}).`
+        : `Read directly from ${pyStr("/content/" + datasetCtx.filename)} using pd.read_csv(${datasetCtx.delimiter && datasetCtx.delimiter !== "," ? `sep=${pyStr(datasetCtx.delimiter)}` : ""}).`;
+
+    return [
+      `Dataset: ${datasetCtx.filename} (${datasetCtx.totalRowCount} total rows, ${sepNote})`,
+      `Load instruction: ${loadSpec}`,
+      "",
+      "Columns and profiles:",
+      ...colLines,
+      "",
+      "Requested cleaning & preprocessing configuration:",
+      `- Numeric features: ${JSON.stringify(numericCols)}`,
+      `- Categorical features: ${JSON.stringify(categoricalCols)}`,
+      `- Target column (y): ${targetCol ? JSON.stringify(targetCol) : "None"}`,
+      `- Dropped columns: ${JSON.stringify(droppedCols)}`,
+      `- Remove duplicate rows: ${options.dropDuplicates}`,
+      `- Trim text whitespace: ${options.trimWhitespace}`,
+      `- Lowercase categorical text: ${options.lowercaseCats}`,
+      `- Drop columns exceeding missing threshold: ${options.dropHighMissing > 0 ? Math.round(options.dropHighMissing * 100) + "%" : "disabled"}`,
+      `- Drop rows missing target (y): ${options.dropMissingTarget}`,
+      `- Numeric outlier handling (IQR on X_train): ${options.outliers}`,
+      `- Numeric imputer: ${options.numImputer}`,
+      `- Categorical imputer: ${options.catImputer}`,
+      `- Numeric scaler: ${options.scaler}`,
+      `- Categorical encoder: ${options.encoder}`,
+      `- Train/test split test_size: ${options.testSize}`,
+      `- Append target y to exported CSV: ${options.includeTarget}`,
+      options.customCleaningNotes.trim()
+        ? `- Custom user cleaning instructions: ${options.customCleaningNotes.trim()}`
+        : "- Custom user cleaning instructions: None",
+      "",
+      "Requirements:",
+      "1. Output ONLY valid, runnable Google Colab Python code (no markdown prose outside Python comments).",
+      "2. Separate logical notebook sections with `# Step 1: ...`, `# Step 2: ...`, etc.",
+      "3. Prevent data leakage by splitting before fitting imputers, encoders, scalers, or IQR bounds (unless test_size == 0).",
+      "4. Convert sparse matrices with `.toarray()` if needed, verify zero missing values remain (`isnull().sum().sum() == 0`), save the cleaned CSV, and call `google.colab.files.download(...)`."
+    ].join("\n");
   }
 
   function buildIpynbString(colabOutput, datasetCtx) {
@@ -1072,6 +1355,7 @@
         }
         state.columnRoles[col] = nextRole;
         state.pageIndex = 0;
+        invalidateAiCode();
         renderWorkbench();
       });
     });
@@ -1306,17 +1590,55 @@
     `;
   }
 
+  function getActiveColabExport(datasetCtx, pipelineResult) {
+    const baseName = sanitizeBaseFilename(datasetCtx.filename);
+    const cleanedCsvName = `${baseName}_Cleaned_Dataset.csv`;
+    if (state.sarvam.aiScript) {
+      return {
+        baseName,
+        cleanedCsvName,
+        cells: splitPythonIntoCells(state.sarvam.aiScript),
+        fullScript: state.sarvam.aiScript,
+        isSarvam: true
+      };
+    }
+    const out = buildColabCells(pipelineResult, state.options);
+    return { ...out, isSarvam: false };
+  }
+
+  function setColabStatus(message, kind, showOpenSettings) {
+    const bar = document.getElementById("colab-gen-status");
+    const textEl = document.getElementById("colab-gen-status-text");
+    const openBtn = document.getElementById("open-settings-from-colab-btn");
+    if (!message) {
+      bar.hidden = true;
+      bar.classList.remove("is-error", "is-success");
+      openBtn.hidden = true;
+      return;
+    }
+    bar.hidden = false;
+    bar.classList.remove("is-error", "is-success");
+    if (kind === "error") bar.classList.add("is-error");
+    if (kind === "success") bar.classList.add("is-success");
+    textEl.textContent = message;
+    openBtn.hidden = !showOpenSettings;
+  }
+
   function renderGeneratedColabCard(pipelineResult) {
     const copyBtn = document.getElementById("copy-generated-code-btn");
     const pyBtn = document.getElementById("download-generated-py-btn");
     const ipynbBtn = document.getElementById("download-generated-ipynb-btn");
     const cleanedBtn = document.getElementById("download-cleaned-btn");
+    const sarvamBtn = document.getElementById("sarvam-generate-btn");
+    const standardBtn = document.getElementById("standard-generate-btn");
 
     if (pipelineResult.featureCols.length === 0) {
       copyBtn.disabled = true;
       pyBtn.disabled = true;
       ipynbBtn.disabled = true;
       cleanedBtn.disabled = true;
+      sarvamBtn.disabled = true;
+      standardBtn.hidden = true;
       document.getElementById("generated-code-filename").textContent = "no_features_selected.py";
       document.getElementById("generated-code-meta").textContent = "Select at least 1 feature column above";
       document.getElementById("generated-python-code").textContent =
@@ -1328,13 +1650,103 @@
     pyBtn.disabled = false;
     ipynbBtn.disabled = false;
     cleanedBtn.disabled = false;
+    sarvamBtn.disabled = state.sarvam.isGenerating;
 
-    const colabOutput = buildColabCells(pipelineResult, state.options);
-    document.getElementById("generated-code-filename").textContent = `${colabOutput.baseName}_colab.py`;
-    document.getElementById("generated-code-meta").textContent =
-      `Processes all ${pipelineResult.datasetCtx.totalRowCount} rows | Output: ${colabOutput.cleanedCsvName}`;
+    const colabOutput = getActiveColabExport(pipelineResult.datasetCtx, pipelineResult);
+    standardBtn.hidden = !colabOutput.isSarvam;
+    document.getElementById("generated-code-filename").textContent = colabOutput.isSarvam
+      ? `${colabOutput.baseName}_sarvam_colab.py`
+      : `${colabOutput.baseName}_colab.py`;
+    document.getElementById("generated-code-meta").textContent = colabOutput.isSarvam
+      ? `Sarvam AI (${state.sarvam.aiModelUsed || state.sarvam.model}) | All ${pipelineResult.datasetCtx.totalRowCount} rows`
+      : `Standard Pipeline | All ${pipelineResult.datasetCtx.totalRowCount} rows | Output: ${colabOutput.cleanedCsvName}`;
     document.getElementById("generated-python-code").textContent = colabOutput.fullScript;
     return colabOutput;
+  }
+
+  async function generateWithSarvamAI() {
+    if (state.sarvam.isGenerating) return;
+    if (!state.sarvam.apiKey || !state.sarvam.apiKey.trim()) {
+      setColabStatus("No Sarvam API key is saved. Open Settings to paste your Sarvam API key.", "error", true);
+      return;
+    }
+
+    const datasetCtx = getActiveDataset();
+    const pipelineResult = computePipeline(datasetCtx, state.columnRoles, state.options, state.leakageMode);
+    if (pipelineResult.featureCols.length === 0) {
+      setColabStatus("Select at least one numeric or categorical feature before generating code.", "error", false);
+      return;
+    }
+
+    const sarvamBtn = document.getElementById("sarvam-generate-btn");
+    const activeModel = state.sarvam.model || "sarvam-105b";
+    const endpointVer = state.sarvam.endpoint === "v1" ? "v1" : "v2";
+    const url = `https://api.sarvam.ai/${endpointVer}/chat/completions`;
+
+    state.sarvam.isGenerating = true;
+    sarvamBtn.disabled = true;
+    sarvamBtn.textContent = "Generating...";
+    setColabStatus(`Calling Sarvam AI (${activeModel}) to generate custom cleaning code...`, "info", false);
+
+    try {
+      const prompt = buildSarvamPrompt(pipelineResult, state.options);
+      const response = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "api-subscription-key": state.sarvam.apiKey.trim()
+        },
+        body: JSON.stringify({
+          model: activeModel,
+          temperature: 0.2,
+          messages: [
+            {
+              role: "system",
+              content:
+                "You are a senior Python data engineering instructor. Produce clean, complete, runnable Google Colab Python code using pandas and scikit-learn. Return only Python code with concise # Step comments and no markdown commentary."
+            },
+            {
+              role: "user",
+              content: prompt
+            }
+          ]
+        })
+      });
+
+      if (!response.ok) {
+        let errDetail = `HTTP ${response.status}`;
+        try {
+          const errJson = await response.json();
+          if (errJson && (errJson.message || errJson.error?.message)) {
+            errDetail = errJson.message || errJson.error.message;
+          }
+        } catch (_) {
+          /* Ignore JSON parse error on error response */
+        }
+        if (response.status === 401 || response.status === 403) {
+          throw new Error(`Sarvam API rejected the key (${errDetail}). Check your Sarvam API key in Settings.`);
+        }
+        throw new Error(`Sarvam API error (${errDetail}).`);
+      }
+
+      const data = await response.json();
+      const rawContent = data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
+      const cleanedScript = stripCodeFences(rawContent);
+      if (!cleanedScript) {
+        throw new Error("Sarvam AI returned an empty response.");
+      }
+
+      state.sarvam.aiScript = cleanedScript;
+      state.sarvam.aiModelUsed = activeModel;
+      setColabStatus(`Generated custom Colab cleaning script with Sarvam AI (${activeModel}).`, "success", false);
+      renderGeneratedColabCard(pipelineResult);
+    } catch (err) {
+      setColabStatus(err && err.message ? err.message : "Failed to call Sarvam AI.", "error", /key/i.test(err && err.message ? err.message : ""));
+    } finally {
+      state.sarvam.isGenerating = false;
+      sarvamBtn.textContent = "Generate with Sarvam AI";
+      renderGeneratedColabCard(pipelineResult);
+    }
   }
 
   function renderWorkbench() {
@@ -1355,6 +1767,17 @@
       } else if (pipelineResult.warnings.length > 0) {
         bannerEl.textContent = pipelineResult.warnings[0];
         bannerEl.hidden = false;
+      } else {
+        const cs = pipelineResult.cleaningStats;
+        const notes = [];
+        if (cs.removedDuplicates > 0) notes.push(`Removed ${cs.removedDuplicates} duplicate row(s)`);
+        if (cs.droppedMissingTarget > 0) notes.push(`Dropped ${cs.droppedMissingTarget} row(s) missing target`);
+        if (cs.clippedOutliers > 0) notes.push(`Clipped ${cs.clippedOutliers} outlier value(s) to 1.5x IQR`);
+        if (cs.droppedOutlierRows > 0) notes.push(`Removed ${cs.droppedOutlierRows} outlier training row(s)`);
+        if (notes.length > 0) {
+          bannerEl.textContent = notes.join(" | ");
+          bannerEl.hidden = false;
+        }
       }
 
       renderHeroMetrics(pipelineResult);
@@ -1631,6 +2054,7 @@
         schemaPanel.hidden = false;
         schemaBtn.setAttribute("aria-expanded", "true");
 
+        invalidateAiCode();
         renderWorkbench();
       } catch (err) {
         statusEl.textContent = `Could not parse "${file.name}". Fix the CSV or choose another file.`;
@@ -1919,15 +2343,14 @@
     triggerDownload(`${baseName}_Cleaned_Dataset.csv`, lines.join("\n"));
   }
 
-  /* -------------------- Theme Management -------------------- */
+  /* -------------------- Theme & Settings Management -------------------- */
   function applyTheme(theme) {
     document.documentElement.setAttribute("data-theme", theme);
-    const btn = document.getElementById("theme-toggle");
-    const label = document.getElementById("theme-label");
     const isDark = theme === "dark";
-    btn.setAttribute("aria-pressed", isDark ? "true" : "false");
-    btn.setAttribute("aria-label", isDark ? "Switch to light theme" : "Switch to dark theme");
-    label.textContent = isDark ? "Light" : "Dark";
+    const lightBtn = document.getElementById("theme-light-btn");
+    const darkBtn = document.getElementById("theme-dark-btn");
+    if (lightBtn) lightBtn.setAttribute("aria-pressed", isDark ? "false" : "true");
+    if (darkBtn) darkBtn.setAttribute("aria-pressed", isDark ? "true" : "false");
     try {
       localStorage.setItem(STORAGE_THEME_KEY, theme);
     } catch (_) {
@@ -1951,9 +2374,80 @@
     }
   }
 
+  function loadSarvamSettings() {
+    try {
+      state.sarvam.apiKey = localStorage.getItem(STORAGE_SARVAM_KEY) || "";
+      state.sarvam.model = localStorage.getItem(STORAGE_SARVAM_MODEL) || "sarvam-105b";
+      state.sarvam.endpoint = localStorage.getItem(STORAGE_SARVAM_ENDPOINT) || "v2";
+    } catch (_) {
+      state.sarvam.apiKey = "";
+      state.sarvam.model = "sarvam-105b";
+      state.sarvam.endpoint = "v2";
+    }
+  }
+
+  function syncSettingsFormUI() {
+    const keyInput = document.getElementById("sarvam-api-key-input");
+    const modelSel = document.getElementById("sarvam-model-select");
+    const customWrap = document.getElementById("sarvam-custom-model-wrap");
+    const customInput = document.getElementById("sarvam-custom-model-input");
+    const endpointSel = document.getElementById("sarvam-endpoint-select");
+    const statusEl = document.getElementById("settings-key-status");
+
+    keyInput.value = state.sarvam.apiKey;
+    endpointSel.value = state.sarvam.endpoint;
+    if (state.sarvam.model === "sarvam-105b" || state.sarvam.model === "sarvam-105b-conversations") {
+      modelSel.value = state.sarvam.model;
+      customWrap.hidden = true;
+      customInput.value = "";
+    } else {
+      modelSel.value = "custom";
+      customWrap.hidden = false;
+      customInput.value = state.sarvam.model;
+    }
+
+    statusEl.textContent = state.sarvam.apiKey
+      ? `Sarvam API key saved in browser (${state.sarvam.model} via /${state.sarvam.endpoint}).`
+      : "No Sarvam API key saved (standard deterministic generator active).";
+  }
+
+  let settingsReturnFocusEl = null;
+
+  function openSettingsDialog(triggerEl) {
+    settingsReturnFocusEl = triggerEl || document.getElementById("settings-btn");
+    syncSettingsFormUI();
+    const dialog = document.getElementById("settings-dialog");
+    if (typeof dialog.showModal === "function") {
+      dialog.showModal();
+    } else {
+      dialog.setAttribute("open", "");
+    }
+  }
+
+  function closeSettingsDialog() {
+    const dialog = document.getElementById("settings-dialog");
+    if (typeof dialog.close === "function" && dialog.open) {
+      dialog.close();
+    } else {
+      dialog.removeAttribute("open");
+    }
+    if (settingsReturnFocusEl && typeof settingsReturnFocusEl.focus === "function") {
+      settingsReturnFocusEl.focus();
+    }
+  }
+
+  function invalidateAiCode() {
+    if (state.sarvam.aiScript) {
+      state.sarvam.aiScript = null;
+      state.sarvam.aiModelUsed = null;
+      setColabStatus("Settings changed. Reverted to standard generator; click Generate with Sarvam AI to regenerate.", "info", false);
+    }
+  }
+
   /* -------------------- Initialization -------------------- */
   function init() {
     initTheme();
+    loadSarvamSettings();
     loadCompletedSteps();
     updateProgressUI();
     renderLibraryDrawer();
@@ -1965,10 +2459,86 @@
     state.selectedRowIdx = 3; // Passenger ID 6 (Moran) in curated15
     renderWorkbench();
 
-    // Theme toggle
-    document.getElementById("theme-toggle").addEventListener("click", () => {
-      const current = document.documentElement.getAttribute("data-theme");
-      applyTheme(current === "dark" ? "light" : "dark");
+    // Settings dialog & Light/Dark controls
+    const settingsDialog = document.getElementById("settings-dialog");
+    document.getElementById("settings-btn").addEventListener("click", (e) => {
+      openSettingsDialog(e.currentTarget);
+    });
+    document.getElementById("mobile-settings-btn").addEventListener("click", (e) => {
+      document.getElementById("mobile-menu-btn").setAttribute("aria-expanded", "false");
+      document.getElementById("mobile-drawer").hidden = true;
+      openSettingsDialog(e.currentTarget);
+    });
+    document.getElementById("open-settings-from-colab-btn").addEventListener("click", (e) => {
+      openSettingsDialog(e.currentTarget);
+    });
+    document.getElementById("close-settings-btn").addEventListener("click", closeSettingsDialog);
+
+    settingsDialog.addEventListener("click", (e) => {
+      if (e.target === settingsDialog) closeSettingsDialog();
+    });
+    settingsDialog.addEventListener("close", () => {
+      if (settingsReturnFocusEl && typeof settingsReturnFocusEl.focus === "function") {
+        settingsReturnFocusEl.focus();
+      }
+    });
+
+    document.getElementById("theme-light-btn").addEventListener("click", () => applyTheme("light"));
+    document.getElementById("theme-dark-btn").addEventListener("click", () => applyTheme("dark"));
+
+    document.getElementById("toggle-sarvam-key-btn").addEventListener("click", (e) => {
+      const keyInput = document.getElementById("sarvam-api-key-input");
+      const show = keyInput.type === "password";
+      keyInput.type = show ? "text" : "password";
+      e.currentTarget.textContent = show ? "Hide" : "Show";
+      e.currentTarget.setAttribute("aria-pressed", show ? "true" : "false");
+    });
+
+    document.getElementById("sarvam-model-select").addEventListener("change", (e) => {
+      document.getElementById("sarvam-custom-model-wrap").hidden = e.target.value !== "custom";
+    });
+
+    document.getElementById("clear-sarvam-key-btn").addEventListener("click", () => {
+      state.sarvam.apiKey = "";
+      document.getElementById("sarvam-api-key-input").value = "";
+      try {
+        localStorage.removeItem(STORAGE_SARVAM_KEY);
+      } catch (_) {
+        /* Ignore storage error */
+      }
+      syncSettingsFormUI();
+    });
+
+    document.getElementById("settings-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const keyVal = document.getElementById("sarvam-api-key-input").value.trim();
+      const selModel = document.getElementById("sarvam-model-select").value;
+      const customModel = document.getElementById("sarvam-custom-model-input").value.trim();
+      const chosenModel = selModel === "custom" ? (customModel || "sarvam-105b") : selModel;
+      const chosenEndpoint = document.getElementById("sarvam-endpoint-select").value;
+
+      state.sarvam.apiKey = keyVal;
+      state.sarvam.model = chosenModel;
+      state.sarvam.endpoint = chosenEndpoint;
+
+      try {
+        if (keyVal) localStorage.setItem(STORAGE_SARVAM_KEY, keyVal);
+        else localStorage.removeItem(STORAGE_SARVAM_KEY);
+        localStorage.setItem(STORAGE_SARVAM_MODEL, chosenModel);
+        localStorage.setItem(STORAGE_SARVAM_ENDPOINT, chosenEndpoint);
+      } catch (_) {
+        /* Ignore storage error */
+      }
+
+      syncSettingsFormUI();
+      setColabStatus(
+        keyVal
+          ? `Sarvam settings saved (${chosenModel}). Click Generate with Sarvam AI to create custom code.`
+          : "Settings saved. No Sarvam API key stored.",
+        "info",
+        false
+      );
+      closeSettingsDialog();
     });
 
     // Mobile drawer
@@ -2059,6 +2629,7 @@
       state.columnRoles = inferColumnRoles(ctx.headers, ctx.rows, true);
       state.pageIndex = 0;
       state.selectedRowIdx = 3;
+      invalidateAiCode();
       renderWorkbench();
     });
 
@@ -2074,33 +2645,78 @@
       const ctx = getActiveDataset();
       state.columnRoles = inferColumnRoles(ctx.headers, ctx.rows, !ctx.isCustom);
       state.pageIndex = 0;
+      invalidateAiCode();
       renderWorkbench();
     });
 
     document.getElementById("opt-num-imputer").addEventListener("change", (e) => {
       state.options.numImputer = e.target.value;
+      invalidateAiCode();
       renderWorkbench();
     });
     document.getElementById("opt-cat-imputer").addEventListener("change", (e) => {
       state.options.catImputer = e.target.value;
+      invalidateAiCode();
       renderWorkbench();
     });
     document.getElementById("opt-scaler").addEventListener("change", (e) => {
       state.options.scaler = e.target.value;
+      invalidateAiCode();
       renderWorkbench();
     });
     document.getElementById("opt-encoder").addEventListener("change", (e) => {
       state.options.encoder = e.target.value;
+      invalidateAiCode();
       renderWorkbench();
     });
     document.getElementById("opt-test-size").addEventListener("change", (e) => {
       state.options.testSize = Number(e.target.value);
       state.pageIndex = 0;
+      invalidateAiCode();
       renderWorkbench();
     });
     document.getElementById("opt-include-target").addEventListener("change", (e) => {
       state.options.includeTarget = e.target.checked;
+      invalidateAiCode();
       renderWorkbench();
+    });
+
+    // Expanded Data Cleaning controls
+    document.getElementById("opt-drop-duplicates").addEventListener("change", (e) => {
+      state.options.dropDuplicates = e.target.checked;
+      state.pageIndex = 0;
+      invalidateAiCode();
+      renderWorkbench();
+    });
+    document.getElementById("opt-trim-whitespace").addEventListener("change", (e) => {
+      state.options.trimWhitespace = e.target.checked;
+      invalidateAiCode();
+      renderWorkbench();
+    });
+    document.getElementById("opt-lowercase-cats").addEventListener("change", (e) => {
+      state.options.lowercaseCats = e.target.checked;
+      invalidateAiCode();
+      renderWorkbench();
+    });
+    document.getElementById("opt-drop-missing-target").addEventListener("change", (e) => {
+      state.options.dropMissingTarget = e.target.checked;
+      state.pageIndex = 0;
+      invalidateAiCode();
+      renderWorkbench();
+    });
+    document.getElementById("opt-drop-high-missing").addEventListener("change", (e) => {
+      state.options.dropHighMissing = Number(e.target.value);
+      invalidateAiCode();
+      renderWorkbench();
+    });
+    document.getElementById("opt-outliers").addEventListener("change", (e) => {
+      state.options.outliers = e.target.value;
+      state.pageIndex = 0;
+      invalidateAiCode();
+      renderWorkbench();
+    });
+    document.getElementById("custom-cleaning-notes").addEventListener("input", (e) => {
+      state.options.customCleaningNotes = e.target.value;
     });
 
     // Workbench controls
@@ -2110,6 +2726,7 @@
       state.columnRoles = inferColumnRoles(ctx.headers, ctx.rows, !ctx.isCustom);
       state.pageIndex = 0;
       state.selectedRowIdx = ctx.rows[0] ? ctx.rows[0]._rowIdx : null;
+      invalidateAiCode();
       renderWorkbench();
     });
 
@@ -2170,29 +2787,41 @@
     // Generated Colab Code actions
     document.getElementById("colab-load-mode").addEventListener("change", (e) => {
       state.options.colabLoadMode = e.target.value;
+      invalidateAiCode();
+      renderWorkbench();
+    });
+
+    document.getElementById("sarvam-generate-btn").addEventListener("click", generateWithSarvamAI);
+
+    document.getElementById("standard-generate-btn").addEventListener("click", () => {
+      state.sarvam.aiScript = null;
+      state.sarvam.aiModelUsed = null;
+      setColabStatus("Switched back to deterministic Practical 1 pipeline code.", "info", false);
       renderWorkbench();
     });
 
     document.getElementById("copy-generated-code-btn").addEventListener("click", (e) => {
       const ctx = getActiveDataset();
       const res = computePipeline(ctx, state.columnRoles, state.options, state.leakageMode);
-      const colabOut = buildColabCells(res, state.options);
+      const colabOut = getActiveColabExport(ctx, res);
       copyTextWithFeedback(colabOut.fullScript, e.currentTarget, "Copy Python Code");
     });
 
     document.getElementById("download-generated-py-btn").addEventListener("click", () => {
       const ctx = getActiveDataset();
       const res = computePipeline(ctx, state.columnRoles, state.options, state.leakageMode);
-      const colabOut = buildColabCells(res, state.options);
-      triggerDownload(`${colabOut.baseName}_colab.py`, colabOut.fullScript, "text/x-python;charset=utf-8;");
+      const colabOut = getActiveColabExport(ctx, res);
+      const suffix = colabOut.isSarvam ? "sarvam_colab.py" : "colab.py";
+      triggerDownload(`${colabOut.baseName}_${suffix}`, colabOut.fullScript, "text/x-python;charset=utf-8;");
     });
 
     document.getElementById("download-generated-ipynb-btn").addEventListener("click", () => {
       const ctx = getActiveDataset();
       const res = computePipeline(ctx, state.columnRoles, state.options, state.leakageMode);
-      const colabOut = buildColabCells(res, state.options);
+      const colabOut = getActiveColabExport(ctx, res);
       const ipynbStr = buildIpynbString(colabOut, ctx);
-      triggerDownload(`${colabOut.baseName}_colab.ipynb`, ipynbStr, "application/x-ipynb+json;charset=utf-8;");
+      const suffix = colabOut.isSarvam ? "sarvam_colab.ipynb" : "colab.ipynb";
+      triggerDownload(`${colabOut.baseName}_${suffix}`, ipynbStr, "application/x-ipynb+json;charset=utf-8;");
     });
 
     // CSV Downloads
