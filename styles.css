@@ -1606,13 +1606,46 @@ html[data-theme="dark"] .part-nav-btn.is-active {
 .upload-dropzone-actions {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 0.6rem;
+  align-items: flex-end;
+  gap: 0.65rem;
 }
 
-#custom-csv-input:focus-visible + .upload-label-btn {
-  outline: 2.5px solid var(--focus-ring);
-  outline-offset: 2px;
+.upload-field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  min-width: 0;
+}
+
+.file-input-control {
+  max-width: 100%;
+  min-height: 44px;
+  padding: 0.32rem 0.55rem;
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-size: 0.86rem;
+  cursor: pointer;
+}
+
+.file-input-control::file-selector-button {
+  min-height: 32px;
+  margin-right: 0.65rem;
+  padding: 0.25rem 0.7rem;
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.file-input-control::file-selector-button:hover {
+  background: var(--bg-well);
 }
 
 /* Column Roles & Strategy Configuration */

@@ -98,13 +98,34 @@
     return clean || "Dataset";
   }
 
-  /* -------------------- RFC-4180 CSV Parser -------------------- */
+  /* -------------------- RFC-4180 CSV / TSV Parser -------------------- */
+  function detectDelimiter(cleanText) {
+    const firstLine = cleanText.split(/\r?\n/, 1)[0] || "";
+    let inQuotes = false;
+    const counts = { ",": 0, ";": 0, "\t": 0 };
+    for (let i = 0; i < firstLine.length; i++) {
+      const ch = firstLine[i];
+      if (ch === '"') inQuotes = !inQuotes;
+      else if (!inQuotes && Object.prototype.hasOwnProperty.call(counts, ch)) counts[ch]++;
+    }
+    let best = ",";
+    let bestCount = counts[","];
+    for (const sep of [";", "\t"]) {
+      if (counts[sep] > bestCount) {
+        best = sep;
+        bestCount = counts[sep];
+      }
+    }
+    return best;
+  }
+
   function parseCsvText(text) {
     const cleanText = String(text || "").replace(/^\uFEFF/, "");
     if (!cleanText.trim()) {
       throw new Error("The uploaded CSV file is empty.");
     }
 
+    const delimiter = detectDelimiter(cleanText);
     const rows = [];
     let currentRow = [];
     let currentField = "";
@@ -126,7 +147,7 @@
       } else {
         if (ch === '"') {
           inQuotes = true;
-        } else if (ch === ",") {
+        } else if (ch === delimiter) {
           currentRow.push(currentField);
           currentField = "";
         } else if (ch === "\r" && next === "\n") {
@@ -188,7 +209,8 @@
       headers,
       rows: parsedObjects,
       totalRowCount,
-      truncatedForPreview
+      truncatedForPreview,
+      delimiter
     };
   }
 
@@ -280,7 +302,8 @@
         headers: state.customDataset.headers,
         rows: state.customDataset.rows,
         totalRowCount: state.customDataset.totalRowCount,
-        truncatedForPreview: state.customDataset.truncatedForPreview
+        truncatedForPreview: state.customDataset.truncatedForPreview,
+        delimiter: state.customDataset.delimiter || ","
       };
     }
 
@@ -668,6 +691,7 @@
       ...sklearnImports
     ].join("\n");
 
+    const sepArg = datasetCtx.delimiter && datasetCtx.delimiter !== "," ? `, sep=${pyStr(datasetCtx.delimiter)}` : "";
     const cell2 =
       options.colabLoadMode === "upload"
         ? [
@@ -676,13 +700,13 @@
             "",
             "uploaded = files.upload()",
             "csv_filename = next(iter(uploaded))",
-            "df = pd.read_csv(csv_filename)",
+            `df = pd.read_csv(csv_filename${sepArg})`,
             `print(f"Loaded {csv_filename} with shape {df.shape}")`,
             "df.head()"
           ].join("\n")
         : [
             "# Step 2: Load your CSV dataset from Colab /content/",
-            `df = pd.read_csv(${pyStr("/content/" + datasetCtx.filename)})`,
+            `df = pd.read_csv(${pyStr("/content/" + datasetCtx.filename)}${sepArg})`,
             `print(f"Loaded dataset with shape {df.shape}")`,
             "df.head()"
           ].join("\n");
@@ -1525,13 +1549,36 @@
   }
 
   /* -------------------- Custom CSV File Loader -------------------- */
+  let pendingUploadedFile = null;
+
+  function readFileAsText(file) {
+    if (file && typeof file.text === "function") {
+      return file.text();
+    }
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new Error("FileReader failed."));
+      reader.readAsText(file);
+    });
+  }
+
   function handleCsvFile(file) {
-    if (!file) return;
     const statusEl = document.getElementById("custom-file-status");
     const bannerEl = document.getElementById("table-state-banner");
 
-    if (!file.name.toLowerCase().endsWith(".csv") && file.type && !file.type.includes("csv") && !file.type.includes("text")) {
-      bannerEl.textContent = `Unsupported file "${file.name}". Please upload a .csv file.`;
+    if (!file) {
+      statusEl.textContent = "No CSV file selected yet. Choose or drop a .csv file first, then click Submit & Auto-Detect.";
+      bannerEl.textContent = "Please choose or drop a .csv file before submitting.";
+      bannerEl.classList.add("is-error");
+      bannerEl.hidden = false;
+      return;
+    }
+
+    pendingUploadedFile = file;
+    const lowerName = file.name.toLowerCase();
+    if (lowerName.endsWith(".xlsx") || lowerName.endsWith(".xls") || lowerName.endsWith(".numbers")) {
+      bannerEl.textContent = `"${file.name}" is a spreadsheet workbook, not plain CSV. Export it as .csv from Excel, Numbers, or Google Sheets first.`;
       bannerEl.classList.add("is-error");
       bannerEl.hidden = false;
       return;
@@ -1543,7 +1590,7 @@
       statusEl.textContent = `Loading "${file.name}"...`;
     }
 
-    file.text().then((text) => {
+    readFileAsText(file).then((text) => {
       try {
         const parsed = parseCsvText(text);
         state.customDataset = {
@@ -1551,6 +1598,12 @@
           ...parsed
         };
         state.columnRoles = inferColumnRoles(parsed.headers, parsed.rows, false);
+
+        // Reset filters so uploaded rows are always visible immediately
+        state.splitFilter = "all";
+        state.searchQuery = "";
+        document.getElementById("split-filter").value = "all";
+        document.getElementById("row-search").value = "";
 
         // Ensure "custom" option exists in #subset-select
         const subsetSel = document.getElementById("subset-select");
@@ -1567,11 +1620,12 @@
         state.selectedRowIdx = parsed.rows[0] ? parsed.rows[0]._rowIdx : null;
 
         document.getElementById("clear-custom-csv-btn").hidden = false;
+        const sepLabel = parsed.delimiter === ";" ? " (semicolon-delimited)" : parsed.delimiter === "\t" ? " (tab-delimited)" : "";
         statusEl.textContent = parsed.truncatedForPreview
-          ? `Loaded ${file.name} (${parsed.totalRowCount} total rows; previewing first ${parsed.rows.length} rows). Generated Colab code handles the complete dataset.`
-          : `Loaded ${file.name} (${parsed.totalRowCount} rows, ${parsed.headers.length} columns). Adjust column roles below or copy your Colab code.`;
+          ? `Loaded ${file.name}${sepLabel}: ${parsed.totalRowCount} total rows (previewing first ${parsed.rows.length} rows). Generated Colab code processes the complete dataset.`
+          : `Loaded ${file.name}${sepLabel}: ${parsed.totalRowCount} rows, ${parsed.headers.length} columns auto-detected. Review column roles below or copy your Colab code.`;
 
-        // Expand schema mapper automatically on new upload so user can review inferred roles
+        // Expand schema mapper automatically so user sees auto-detected roles
         const schemaPanel = document.getElementById("schema-config-panel");
         const schemaBtn = document.getElementById("schema-config-toggle");
         schemaPanel.hidden = false;
@@ -1939,32 +1993,59 @@
       }
     });
 
-    // Custom CSV upload (file input + drag-and-drop)
+    // Custom CSV upload (file input, drag-and-drop, and explicit form submit)
     const fileInput = document.getElementById("custom-csv-input");
-    const dropzone = document.getElementById("upload-dropzone");
+    const uploadForm = document.getElementById("csv-upload-form");
+
     fileInput.addEventListener("change", (e) => {
       if (e.target.files && e.target.files[0]) {
         handleCsvFile(e.target.files[0]);
       }
     });
-    dropzone.addEventListener("dragover", (e) => {
+
+    uploadForm.addEventListener("submit", (e) => {
       e.preventDefault();
-      dropzone.classList.add("is-dragover");
+      const selectedFile = (fileInput.files && fileInput.files[0]) || pendingUploadedFile;
+      handleCsvFile(selectedFile);
     });
-    dropzone.addEventListener("dragleave", () => {
-      dropzone.classList.remove("is-dragover");
-    });
-    dropzone.addEventListener("drop", (e) => {
+
+    // Prevent browser from opening dropped CSV outside dropzone
+    window.addEventListener("dragover", (e) => {
       e.preventDefault();
-      dropzone.classList.remove("is-dragover");
+    });
+    window.addEventListener("drop", (e) => {
+      e.preventDefault();
+    });
+
+    uploadForm.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      uploadForm.classList.add("is-dragover");
+    });
+    uploadForm.addEventListener("dragleave", () => {
+      uploadForm.classList.remove("is-dragover");
+    });
+    uploadForm.addEventListener("drop", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      uploadForm.classList.remove("is-dragover");
       if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) {
-        handleCsvFile(e.dataTransfer.files[0]);
+        const dropped = e.dataTransfer.files[0];
+        pendingUploadedFile = dropped;
+        try {
+          const dt = new DataTransfer();
+          dt.items.add(dropped);
+          fileInput.files = dt.files;
+        } catch (_) {
+          /* Ignore read-only fileInput.files on older browsers */
+        }
+        handleCsvFile(dropped);
       }
     });
 
     document.getElementById("clear-custom-csv-btn").addEventListener("click", () => {
       state.customDataset = null;
       state.presetId = "curated15";
+      pendingUploadedFile = null;
       fileInput.value = "";
       const subsetSel = document.getElementById("subset-select");
       const customOpt = subsetSel.querySelector('option[value="custom"]');
@@ -1972,7 +2053,7 @@
       subsetSel.value = "curated15";
       document.getElementById("clear-custom-csv-btn").hidden = true;
       document.getElementById("custom-file-status").innerHTML =
-        'Currently viewing built-in Titanic subset. Drop a <code>.csv</code> file here or choose one from your computer to auto-detect columns and generate Colab code.';
+        'Currently viewing built-in Titanic subset. Choose or drop a <code>.csv</code> file, then review auto-detected columns or click <strong>Submit &amp; Auto-Detect</strong>.';
 
       const ctx = getActiveDataset();
       state.columnRoles = inferColumnRoles(ctx.headers, ctx.rows, true);

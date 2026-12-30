@@ -156,19 +156,22 @@
         </div>
 
         <!-- Custom CSV Upload Bar -->
-        <div id="upload-dropzone" class="upload-dropzone" role="region" aria-label="Upload custom CSV dataset">
+        <form id="csv-upload-form" class="upload-dropzone" role="region" aria-label="Upload custom CSV dataset" novalidate>
           <div class="upload-dropzone-info">
             <h3 class="upload-title">Use Your Own CSV Dataset</h3>
             <p id="custom-file-status" class="upload-status">
-              Currently viewing built-in Titanic subset. Drop a <code>.csv</code> file here or choose one from your computer to auto-detect columns and generate Colab code.
+              Currently viewing built-in Titanic subset. Choose or drop a <code>.csv</code> file, then review auto-detected columns or click <strong>Submit &amp; Auto-Detect</strong>.
             </p>
           </div>
           <div class="upload-dropzone-actions">
-            <input type="file" id="custom-csv-input" class="sr-only" accept=".csv,text/csv">
-            <label for="custom-csv-input" class="btn btn-secondary upload-label-btn">Upload CSV File</label>
+            <div class="upload-field-group">
+              <label for="custom-csv-input" class="control-label">Select CSV file (or drag &amp; drop)</label>
+              <input type="file" id="custom-csv-input" class="file-input-control" accept=".csv,.tsv,.txt,text/csv,text/plain">
+            </div>
+            <button type="submit" id="submit-csv-btn" class="btn btn-primary">Submit &amp; Auto-Detect</button>
             <button type="button" id="clear-custom-csv-btn" class="btn btn-ghost" hidden>Use Titanic Presets</button>
           </div>
-        </div>
+        </form>
 
         <!-- Controls Bar -->
         <div class="workbench-controls" role="region" aria-label="Dataset and pipeline controls">
